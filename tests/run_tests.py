@@ -212,6 +212,14 @@ def main():
     ck('CLI --input',sh(['python3','h6.py','build','examples/sum_runtime.h1','--run','--input','100']).returncode==0 and
        '5050' in sh(['python3','h6.py','build','examples/sum_runtime.h1','--run','--input','100']).stdout)
     _t,_s,_r=obj7.make_main_module('compute'); obj7.write_obj('/tmp/h6_cli_m.o',_t,_s,_r)
+    ck('6b 自托管闭环',sh(['python3','-c',
+        "import subprocess;s=open('h6c_stage2.h6','rb').read();"
+        "z=subprocess.run(['./h6c_stage2'],input=s,capture_output=True,timeout=120);"
+        "print(z.stdout==open('h6c_stage2','rb').read())"]).stdout.strip()=='True')
+    ck('6b 全规则编译器与 h6c 一致',sh(['python3','-c',
+        "import subprocess;a=subprocess.run(['./h6c'],input=b'11+1+[D!1-D]X',capture_output=True);"
+        "z=subprocess.run(['./h6c_stage2'],input=b'11+1+[D!1-D]X',capture_output=True);"
+        "print(a.stdout==z.stdout)"]).stdout.strip()=='True')
     ck('∴ 源码书写的编译器本体',os.path.getsize('h6c_stage1.h6')>5000 and
        b'11+!' and sh(['python3','-c',
          "import subprocess;a=subprocess.run(['./h6c'],input=b'11+!',capture_output=True);"

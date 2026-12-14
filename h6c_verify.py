@@ -149,10 +149,24 @@ def main(N=200):
             stage_tot+=1
             if z.returncode==0 and z.stdout==a.stdout: stage_ok+=1
         print('  ∴ 源码编译器 h6c_stage1: 与 h6c 产物逐字节一致 %d/%d'%(stage_ok,stage_tot))
+    # 6b：全规则 ∴ 源码编译器 + 自托管闭环
+    st2=os.path.join(HERE,'h6c_stage2'); s2src=os.path.join(HERE,'h6c_stage2.h6')
+    loop_ok=0; full_ok=0; full_tot=0
+    if os.path.exists(st2) and os.path.exists(s2src):
+        src2=open(s2src,'rb').read(); me=open(st2,'rb').read()
+        for k in range(3):
+            z=subprocess.run([st2],input=src2,capture_output=True,timeout=120)
+            loop_ok+=(z.returncode==0 and z.stdout==me)
+        for ss in ('11+!','1{2!}','11+1+[D!1-D]X','0!','2!'):
+            a=subprocess.run([H6C],input=ss.encode(),capture_output=True,timeout=10)
+            if a.returncode: continue
+            z=subprocess.run([st2],input=ss.encode(),capture_output=True,timeout=20)
+            full_tot+=1; full_ok+=(z.returncode==0 and z.stdout==a.stdout)
+        print('  6b 全规则编译器: 与 h6c 合法输入逐字节一致 %d/%d | 自托管闭环 %d/3'%(full_ok,full_tot,loop_ok))
     print('  h6c %d B | sha256 %s | 耗时 %.2f s'%(
         os.path.getsize(H6C),hashlib.sha256(open(H6C,'rb').read()).hexdigest()[:16],
         time.perf_counter()-t))
     for s,r in rows[:5]: print('  FAIL',s,r)
-    return 0 if (okc==N and okr==N and okd==N and bad==2 and bad3==2 and stage_ok==stage_tot and stage_tot>0) else 1
+    return 0 if (okc==N and okr==N and okd==N and bad==2 and bad3==2 and stage_ok==stage_tot and stage_tot>0 and loop_ok==3 and full_ok==full_tot and full_tot>0) else 1
 
 if __name__=='__main__': sys.exit(main(int(sys.argv[1]) if len(sys.argv)>1 else 200))
