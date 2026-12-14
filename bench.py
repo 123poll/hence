@@ -3,7 +3,7 @@
 两个场景：整数密集循环、I/O 密集 FizzBuzz。同机、多轮、取最小与中位。"""
 import sys,os,time,subprocess,statistics,tempfile,hashlib
 HERE=os.path.dirname(os.path.abspath(__file__));sys.path.insert(0,HERE)
-import core,opt,ctfe,special,codegen,backend,jit,superopt,wasm,ctarget,arm64,rv64,hostapi,zerocall,ia32,jvm,llvmir,cache,bootstrap,sea,tdesc,bc5vm,effect
+import core,opt,ctfe,special,codegen,backend,jit,superopt,wasm,ctarget,arm64,rv64,hostapi,zerocall,ia32,jvm,llvmir,cache,bootstrap,sea,tdesc,bc5vm,effect,pipeline,opt7,rv64pipe,riscv_sim,obj7,lang7
 N=2_000_000; ROUNDS=7
 
 def timed(cmd,rounds=ROUNDS):
@@ -118,6 +118,31 @@ int main(){for(int i=1;i<=15;i++){if(i%15==0)puts("FizzBuzz");else if(i%3==0)put
         cache.clear(); k=cache.key(open(os.path.join(HERE,'examples','bench.h1'),encoding='utf-8').read(),'x64',2,())
         cache.put(k,special.emit('x64',b['ct'].static_out)[0],dict(mode='静态特化',ir=''))
         t=time.perf_counter(); hit=cache.get(k); cdt=(time.perf_counter()-t)*1000
+        # ∴⁶ 正规编译器：真实运行 vs gcc/Python
+        print('\n===== ∴⁶ 正规流水线 (程序真的在算) =====')
+        ast6=core.build_ast(open(os.path.join(HERE,'examples','sum_runtime.h1'),encoding='utf-8').read())[1]
+        D6=pipeline.compile_program(ast6,K=7)
+        open('/tmp/h6_bench.elf','wb').write(D6['elf']); os.chmod('/tmp/h6_bench.elf',0o755)
+        print('  前端 %d 条 HIR / %d vreg → OPT(常量折叠%d 强度削弱%d 常量提升%d) → ISEL %d 条 → RA %d 边/%d 色/溢出%d → EMIT %d B'%(
+            D6['hir_n'],D6['hir_vregs'],D6['opt']['const'],D6['opt']['strength'],D6['opt']['hoist'],
+            D6['isel']['ins'],D6['ra']['edges'],D6['ra']['color_kinds'],D6['ra']['spilled'],D6['code_len']))
+        open('/tmp/h6_b.c','w').write('#include <stdio.h>\nint main(){unsigned long long n,s=0;'
+            'scanf("%llu",&n);for(unsigned long long i=1;i<=n;i++)s+=i;printf("%llu\\n",s);}')
+        subprocess.run(['gcc','-O2','-o','/tmp/h6_bc','/tmp/h6_b.c'],check=True,capture_output=True)
+        for nm,cmd in [('∴⁶ ELF',['/tmp/h6_bench.elf']),('C gcc -O2',['/tmp/h6_bc']),
+                       ('Python 3',[sys.executable,'-c','import sys;n=int(sys.stdin.read());print(n*(n+1)//2)'])]:
+            ts=[]
+            for _ in range(5):
+                t=time.perf_counter(); rr=subprocess.run(cmd,input=b'200000',capture_output=True); ts.append((time.perf_counter()-t)*1000)
+            print('  %-12s 最小 %7.3f ms | 输出一致 %s'%(nm,min(ts),rr.stdout.strip()==b'20000100000'))
+        print('\n===== ∴⁶ 后端无关流水线 / 升级 pass =====')
+        ast7=core.build_ast(open(os.path.join(HERE,'examples','sum_runtime.h1'),encoding='utf-8').read())[1]
+        for tgt in ('x64','rv64'):
+            D=opt7.compile_advanced(ast7,K=7,target=tgt)
+            print('  %-5s code %3dB | coalesce %d | BURS %d 条(省%d) | 调度 %d | RA %d边'%(
+                tgt,D['code_len'],D['coalesce']['merged'],D['isel']['ins'],D['isel']['saved'],
+                D['sched']['moved'],D['ra']['edges']))
+        print('  RV64 由 RV64IM 解释器实跑:',riscv_sim.run(opt7.compile_advanced(ast7,target='rv64')['code'],b'100')['out'].strip())
         print('\n===== 内容寻址缓存 =====')
         print('二次构建命中 %.4f ms (跳过词法/CTFE/编码) | 命中 %s'%(cdt,hit is not None))
 main()

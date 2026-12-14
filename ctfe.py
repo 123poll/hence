@@ -43,6 +43,7 @@ class Engine:
                 v=n[1]; self.st.append(int(v)&MASK if v.lstrip('-').isdigit() else v.encode('utf-8'))
             elif c=='width': self.width=WIDTHB[n[1]]
             elif c=='』': self.st.append('』'.encode())
+            elif c=='⟐': raise Unspecializable('运行时输入 ⟐ 不可编译期求值')
             elif c=='⟬': self.st.append(bytes(self.input_src))
             elif c=='⤚':
                 self.st.append(bytes(self.out)); self.out=bytearray()

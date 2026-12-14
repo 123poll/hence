@@ -3,8 +3,9 @@
 import sys,os,subprocess,hashlib,json
 HERE=os.path.dirname(os.path.abspath(__file__));ROOT=os.path.dirname(HERE)
 sys.path.insert(0,ROOT);sys.path.insert(0,HERE)
-import core,opt,ctfe,special,codegen,backend,rv64,arm64,link,verify as certmod,jit,sourcemap,manifest,wasm,ctarget,hostapi,superopt,rewrite,selfhost,zerocall,ia32,jvm,llvmir,cache,bootstrap,sea,tdesc,bc5vm,effect
+import core,opt,ctfe,special,codegen,backend,rv64,arm64,link,verify as certmod,jit,sourcemap,manifest,wasm,ctarget,hostapi,superopt,rewrite,selfhost,zerocall,ia32,jvm,llvmir,cache,bootstrap,sea,tdesc,bc5vm,effect,pipeline,opt7,rv64pipe,riscv_sim,obj7,lang7,ssa6
 EX=os.path.join(ROOT,'examples'); P=0;F=0
+EXT7={'float_runtime','float_mul','string_io','heap_runtime','mixed_io','float_loop'}
 
 def ck(n,c,x=''):
     global P,F
@@ -21,6 +22,45 @@ def main():
     print('示例:',len(names))
     for n in names:
         if n=='link_main': continue   # 由链接器单独测试
+        if n in EXT7:
+            import struct as _st
+            def db(x): return '%016X'%_st.unpack('<Q',_st.pack('<d',float(x)))[0]
+            R7={'float_runtime':lambda x:db(x+3),'float_mul':lambda x:db(x*2),
+                'string_io':lambda x:'Hello, Hence7!','heap_runtime':lambda x:str(x),
+                'mixed_io':lambda x:'n='+str(x)+'\n','float_loop':lambda x:db(x*(x+1)//2)}[n]
+            ast7=core.build_ast(open(os.path.join(EX,n+'.h1'),encoding='utf-8').read())[1]
+            for K in (7,2):
+                D=lang7.compile(ast7,K=K)
+                q='/tmp/h6_rt_%s_%d.elf'%(n,K); open(q,'wb').write(D['elf']); os.chmod(q,0o755)
+                oks=[]
+                for x in (0,1,7,100):
+                    z=subprocess.run([q],input=str(x).encode(),capture_output=True,timeout=10)
+                    oks.append(z.returncode==0 and z.stdout.decode('utf-8','replace').startswith(R7(x)))
+                ck('%s: K=%d 浮点/字符串/堆/富I/O 全对'%(n,K),all(oks))
+                ck('%s: K=%d 物理化'%(n,K),D['ra_verify']['physical_only'])
+            ck('%s: 扩展指令真实发射'%n,lang7.compile(ast7,K=7)['isel']['ext']>0)
+            continue
+        if n.endswith('_runtime') or n=='branch_loop':
+            # ∴⁶ 正规流水线：对未知输入做真实计算
+            src=open(os.path.join(EX,n+'.h1'),encoding='utf-8').read()
+            mm,aa,cc,me=core.build_ast(src)
+            REF={'sum_runtime':lambda x:x*(x+1)//2,'pow2_runtime':lambda x:2**max(x,1),
+                 'constfold_runtime':lambda x:(x+6)*8,'branch_runtime':lambda x:111 if x else 222,
+                 'branch_loop':lambda x:1 if x*(x+1)//2 else 0}
+            fn=REF[n]
+            for K in (7,4,2,1):
+                D=pipeline.compile_program(aa,K=K)
+                p2='/tmp/h6_rt_%s_%d.elf'%(n,K); open(p2,'wb').write(D['elf']); os.chmod(p2,0o755)
+                oks=[]
+                for x in (0,1,3,7,10,100):
+                    r=subprocess.run([p2],input=str(x).encode(),capture_output=True,timeout=10)
+                    oks.append(r.returncode==0 and r.stdout.strip()==str(fn(x)&((1<<64)-1)).encode())
+                ck('%s: K=%d 未知输入全对'%(n,K),all(oks))
+                ck('%s: K=%d 物理化完成'%(n,K),D['ra_verify']['physical_only'])
+            D7=pipeline.compile_program(aa,K=7); D1=pipeline.compile_program(aa,K=1)
+            ck('%s: 溢出使代码变大但语义不变'%n,D1['code_len']>D7['code_len'])
+            ck('%s: 冲突图非空'%n,D7['ra']['edges']>0 and D7['ra']['liveness_rounds']>=1)
+            continue
         if n in ('rewrite','selfhost'):
             rs=open(os.path.join(EX,n+'.h1'),encoding='utf-8').read()
             ms=core.read_source(rs,human=True)[0]
@@ -158,6 +198,56 @@ def main():
        sh(['python3','h4.py','build','examples/fizz.h1','--cache']).returncode==0 and
        '缓存命中' in sh(['python3','h4.py','build','examples/fizz.h1','--cache']).stdout)
     ck('CLI --zerocall',sh(['python3','h4.py','build','examples/hello.h1','--zerocall']).returncode==0)
+    ck('CLI build --pipeline',sh(['python3','h6.py','build','examples/sum_runtime.h1','--pipeline','--stats','-S','-o','/tmp/h6_cli.elf']).returncode==0 and
+       '寄存器分配' in sh(['python3','h6.py','build','examples/sum_runtime.h1','--pipeline','--stats','-o','/tmp/h6_cli.elf']).stdout)
+    ck('CLI --runtime-check',sh(['python3','h6.py','build','examples/branch_loop.h1','--runtime-check','-o','/tmp/h6_rc.elf']).returncode==0 and
+       '判定: PASS' in sh(['python3','h6.py','build','examples/branch_loop.h1','--runtime-check','-o','/tmp/h6_rc.elf']).stdout)
+    ck('CLI --reg-count 1',sh(['python3','h6.py','build','examples/sum_runtime.h1','--reg-count','1','--runtime-check','-o','/tmp/h6_k1.elf']).returncode==0)
+    ck('CLI --dump-passes',sh(['python3','h6.py','build','examples/sum_runtime.h1','--dump-passes','/tmp/h6_pass.json']).returncode==0 and
+       os.path.exists('/tmp/h6_pass.json'))
+    ck('CLI pipeline',sh(['python3','h6.py','pipeline','examples/constfold_runtime.h1']).returncode==0)
+    ck('CLI runtimecheck',sh(['python3','h6.py','runtimecheck','examples/pow2_runtime.h1']).returncode==0)
+    ck('CLI compare',sh(['python3','h6.py','compare','examples/sum_runtime.h1']).returncode==0 and
+       '三方输出一致: True' in sh(['python3','h6.py','compare','examples/sum_runtime.h1']).stdout)
+    ck('CLI --input',sh(['python3','h6.py','build','examples/sum_runtime.h1','--run','--input','100']).returncode==0 and
+       '5050' in sh(['python3','h6.py','build','examples/sum_runtime.h1','--run','--input','100']).stdout)
+    _t,_s,_r=obj7.make_main_module('compute'); obj7.write_obj('/tmp/h6_cli_m.o',_t,_s,_r)
+    ck('∴ 源码书写的编译器本体',os.path.getsize('h6c_stage1.h6')>5000 and
+       b'11+!' and sh(['python3','-c',
+         "import subprocess;a=subprocess.run(['./h6c'],input=b'11+!',capture_output=True);"
+         "z=subprocess.run(['./h6c_stage1'],input=b'11+!',capture_output=True);"
+         "print(a.stdout==z.stdout)"]).stdout.strip()=='True')
+    ck('h6c 原生编译器差分验证',
+       sh(['python3','h6c_verify.py','120']).returncode==0 and
+       '输出与参考一致 120' in sh(['python3','h6c_verify.py','120']).stdout)
+    ck('h6c 引导重建确定性',
+       sh(['python3','h6c_bootstrap.py','/tmp/h6_cli_rebuild']).returncode==0 and
+       open('h6c','rb').read()==open('/tmp/h6_cli_rebuild','rb').read())
+    ck('h6c 真回跳（结构化循环）',
+       sh(['python3','-c',
+           "import subprocess;z=subprocess.run(['./h6c'],input=b'11+1+[D!1-D]X',capture_output=True);"
+           "open('/tmp/h6_cli_loop.elf','wb').write(z.stdout);import os;os.chmod('/tmp/h6_cli_loop.elf',0o755);"
+           "print(subprocess.run(['/tmp/h6_cli_loop.elf'],capture_output=True).stdout.decode())"]).stdout.strip()=='3\n2\n1')
+    ck('CLI ssa',sh(['python3','h6.py','ssa','examples/sum_runtime.h1']).returncode==0 and
+       'SSA (SCCP 后)' in sh(['python3','h6.py','ssa','examples/sum_runtime.h1']).stdout)
+    ck('CLI build --ssa',sh(['python3','h6.py','build','examples/sum_runtime.h1','--ssa','--runtime-check','-o','/tmp/h6_cli_ssa.elf']).returncode==0 and
+       '判定: PASS' in sh(['python3','h6.py','build','examples/sum_runtime.h1','--ssa','--runtime-check','-o','/tmp/h6_cli_ssa.elf']).stdout)
+    ck('CLI advanced',sh(['python3','h6.py','advanced','examples/sum_runtime.h1']).returncode==0 and
+       'BURS 树覆盖' in sh(['python3','h6.py','advanced','examples/sum_runtime.h1']).stdout)
+    ck('CLI multibackend',sh(['python3','h6.py','multibackend','examples/sum_runtime.h1']).returncode==0 and
+       '全部一致' in sh(['python3','h6.py','multibackend','examples/sum_runtime.h1']).stdout)
+    ck('CLI obj/linkobj',
+       sh(['python3','h6.py','obj','examples/sum_runtime.h1','--export','compute','-o','/tmp/h6_cli_c.o']).returncode==0 and
+       sh(['python3','h6.py','linkobj','/tmp/h6_cli_m.o','/tmp/h6_cli_c.o','-o','/tmp/h6_cli_l.elf','--run','--input','7']).returncode==0)
+    ck('CLI lang',sh(['python3','h6.py','lang','examples/float_runtime.h1']).returncode==0 and
+       '∴⁶ 扩展语言' in sh(['python3','h6.py','lang','examples/float_runtime.h1']).stdout)
+    ck('CLI build --advanced --runtime-check',
+       sh(['python3','h6.py','build','examples/sum_runtime.h1','--advanced','--runtime-check','-o','/tmp/h6_cli_a.elf']).returncode==0 and
+       '判定: PASS' in sh(['python3','h6.py','build','examples/sum_runtime.h1','--advanced','--runtime-check','-o','/tmp/h6_cli_a.elf']).stdout)
+    ck('CLI build 扩展语言自动分流',
+       sh(['python3','h6.py','build','examples/heap_runtime.h1','--run','--input','7','-o','/tmp/h6_cli_h.elf']).returncode==0 and
+       '7' in sh(['python3','h6.py','build','examples/heap_runtime.h1','--run','--input','7','-o','/tmp/h6_cli_h.elf']).stdout)
+    ck('CLI isa',sh(['python3','h6.py','isa','/tmp/h6_mb_rv64_7.elf','--input','7']).returncode==0)
     ck('CLI bootstrap',sh(['python3','h5.py','bootstrap']).returncode==0 and
        '三代不动点: True' in sh(['python3','h5.py','bootstrap']).stdout)
     ck('CLI sea',sh(['python3','h5.py','sea','examples/partial.h1']).returncode==0)
