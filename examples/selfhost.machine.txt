@@ -1,0 +1,1 @@
+『『』『H4/SELFHOST/1|』』⌘⌘『『』『WIDTH ¹=1 ²=2 ⁴=4 ⁸=8|』』⌘⌘『『』『COUNT ⊛=D ∶=C ⟰=U ☷=W|』』⌘⌘『『』『REX W=8 R=4 X=2 B=1|』』⌘⌘『『』『OPCODE movimm=B8 syscall=0F05 ret=C3 repmovsb=F3A4|』』⌘⌘『『』『MODRM mod.reg.rm|』』⌘⌘『『』『VECTORS pack8=8 add=FE mul=40 unpack=8|』』⌘⌘『『』『SUPER Newton<=3 probe=8 verify=3000|』』⌘⌘『『』『TARGETS x64 rv64 arm64 wasm c py rs ia32 llvm jvm』』⌘⌘⌘⌘⌘⌘⌘⌘⌘⌘『⌣⌣⌣⌣⌣⌣⌣⌣!』⌘⟑
