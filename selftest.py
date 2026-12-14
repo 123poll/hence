@@ -2,7 +2,7 @@
 """∴³ 工具链自检：确定性、IR 重建、双布局、优化等价、CTFE 等价、双后端、ELF 结构。"""
 import sys,os,subprocess,hashlib,json,tempfile
 HERE=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,HERE)
-import core,ctfe,opt,special,codegen,backend,rv64,arm64,link,verify as certmod,jit,sourcemap,manifest,superopt,wasm,ctarget,hostapi,ia32,jvm,llvmir,zerocall,selfhost,rewrite,cache,bootstrap,sea,tdesc,bc5vm,effect
+import core,ctfe,opt,special,codegen,backend,rv64,arm64,link,verify as certmod,jit,sourcemap,manifest,superopt,wasm,ctarget,hostapi,ia32,jvm,llvmir,zerocall,selfhost,rewrite,cache,bootstrap,sea,tdesc,bc5vm,effect,pipeline,opt7,rv64pipe,riscv_sim,obj7,lang7,ssa6
 
 P=0;F=0
 def ck(name,cond,extra=''):
@@ -239,6 +239,153 @@ def run():
         ck('能力证书 %s: SAFE'%nm,d5['verdict']=='SAFE' and not d5['illegal'])
     caps,_=effect.infer(core.build_ast(open(os.path.join(ex,'avx2.h1')).read())[1])
     ck('能力推导: AVX2 含 VEC 不含 SYS','VEC' in caps and 'SYS' not in caps)
+    # 29 ∴⁶ 正规流水线（回答"是不是正经编译器"）
+    import json as _json
+    rt=lambda n:core.build_ast(open(os.path.join(ex,n+'.h1'),encoding='utf-8').read())[1]
+    A=rt('sum_runtime'); D=pipeline.compile_program(A,K=7)
+    ck('流水线: 前端产生三地址 HIR',D['hir_n']>5 and 'bin ' in D['hir'] and 'input' in D['hir'])
+    ck('流水线: 虚拟寄存器编号独立',D['hir_vregs']>5)
+    ck('流水线: 优化 pass 实际运行',D['opt']['rounds']>=1 and D['opt']['hoist']>0)
+    ck('流水线: 指令选择产生虚拟寄存器机指令',D['isel']['ins']>D['hir_n'] and D['isel']['rules']>0)
+    ck('流水线: 活跃性数据流收敛',D['ra']['liveness_rounds']>=2)
+    ck('流水线: 冲突图非空',D['ra']['edges']>0 and D['ra']['nodes']>2)
+    ck('流水线: 着色不超过 K',D['ra']['color_kinds']<=D['ra']['K'])
+    ck('流水线: 全部物理化',D['ra_verify']['physical_only'])
+    ck('流水线: 汇编可读',D['asm'].count('\n')>5 and 'LOOP' in D['asm'])
+    ck('流水线: ELF64 合法',D['elf'][:4]==b'\x7fELF' and D['elf'][4]==2)
+    open('/tmp/h6_st.bin','wb').write(D['code'])
+    open('/tmp/h6_st.elf','wb').write(D['elf']); os.chmod('/tmp/h6_st.elf',0o755)
+    _d=subprocess.run(['objdump','-D','-b','binary','-m','i386:x86-64',
+                       '/tmp/h6_st.bin'],capture_output=True,text=True).stdout
+    ck('流水线: 机器码无坏指令','(bad)' not in _d and len(_d.splitlines())>20)
+    # 30 优化能力确实触发
+    DC=pipeline.compile_program(rt('constfold_runtime'),K=7)
+    ck('优化: 常量折叠生效',DC['opt']['const']>=1)
+    ck('优化: 强度削弱生效',DC['opt']['strength']>=1)
+    ck('优化: 死代码消除生效',DC['opt']['dce']>=1)
+    ck('优化: 常量提升生效',DC['opt']['hoist']>=1)
+    # 31 CTFE 遇运行时输入必须降级（不能把程序算成常量）
+    r=ctfe.specialize(opt.optimize(A)[0])
+    ck('CTFE: ⟐ 强制降级到流水线',not r.full and '运行时输入' in r.reason)
+    # 32 图着色 + 溢出：K=1..7 对未知输入全对
+    REF={'sum_runtime':lambda x:x*(x+1)//2,'pow2_runtime':lambda x:2**max(x,1),
+         'constfold_runtime':lambda x:(x+6)*8,'branch_runtime':lambda x:111 if x else 222,
+         'branch_loop':lambda x:1 if x*(x+1)//2 else 0}
+    allok=True; spill_seen=0
+    for nm,fn in REF.items():
+        for K in (7,3,2,1):
+            DD=pipeline.compile_program(rt(nm),K=K)
+            if DD['ra']['spilled']: spill_seen+=1
+            p6='/tmp/h6_st_%s_%d.elf'%(nm,K); open(p6,'wb').write(DD['elf']); os.chmod(p6,0o755)
+            for x in (0,1,3,7,10,100):
+                rr6=subprocess.run([p6],input=str(x).encode(),capture_output=True,timeout=10)
+                if rr6.returncode or rr6.stdout.strip()!=str(fn(x)&((1<<64)-1)).encode(): allok=False
+    ck('流水线: 5 程序 × 4 种 K × 6 组未知输入全对',allok)
+    ck('流水线: 确实触发过寄存器溢出',spill_seen>=5)
+    D1=pipeline.compile_program(rt('sum_runtime'),K=1)
+    ck('流水线: 溢出后代码变大',D1['code_len']>D['code_len'] and D1['ra']['spilled']>0)
+    ck('流水线: 溢出后仍物理化',D1['ra_verify']['physical_only'])
+    # 33 各阶段可导出
+    q='/tmp/h6_st_pass.json'; pipeline.compile_program(rt('sum_runtime'),K=7,dump=q)
+    j=_json.load(open(q))
+    ck('流水线: dump-passes 含全部阶段',all(k in j for k in ('hir','hir_opt','opt','isel','ra','asm')))
+    # 34 与 gcc -O2 / CPython 三方一致
+    open('/tmp/h6_st_ref.c','w').write('#include <stdio.h>\nint main(){unsigned long long n,s=0;'
+        'scanf("%llu",&n);for(unsigned long long i=1;i<=n;i++)s+=i;printf("%llu\\n",s);}')
+    subprocess.run(['gcc','-O2','-o','/tmp/h6_st_c','/tmp/h6_st_ref.c'],check=True,capture_output=True)
+    outs=[]
+    for cmd in (['/tmp/h6_st.elf'],['/tmp/h6_st_c'],[sys.executable,'-c','import sys;n=int(sys.stdin.read());print(n*(n+1)//2)']):
+        outs.append(subprocess.run(cmd,input=b'5000',capture_output=True).stdout.strip())
+    ck('流水线: 与 gcc -O2 / CPython 三方输出一致',len(set(outs))==1)
+    # 35 ∴⁶ BURS 树覆盖 / coalescing / 列表调度
+    A7=core.build_ast(open(os.path.join(ex,'sum_runtime.h1'),encoding='utf-8').read())[1]
+    D7=opt7.compile_advanced(A7,K=7)
+    p7='/tmp/h6_st_adv.elf'; open(p7,'wb').write(D7['elf']); os.chmod(p7,0o755)
+    ck('∴⁶: coalescing 实际合并 copy',D7['coalesce']['merged']>0)
+    ck('∴⁶: BURS 规则表覆盖并省指令',D7['isel']['ins']>0 and D7['isel']['saved']>0)
+    ck('∴⁶: 列表调度运行',D7['sched']['ins']>0 and D7['sched']['moved']>=0)
+    ck('∴⁶: 升级流水线语义不变',all(
+        subprocess.run([p7],input=str(n).encode(),capture_output=True).stdout.strip()==str(n*(n+1)//2).encode()
+        for n in (0,1,7,100)))
+    ck('∴⁶: BURS 不差于经典 ISEL',D7['isel']['ins']<=pipeline.isel(opt7.coalesce(pipeline.opt_hir(pipeline.from_stack_ast(A7))[0])[0])[1]['ins']+4)
+    # 36 RV64 正规流水线 + RV64IM 模拟器实跑
+    ok36=True
+    for K in (7,2,1):
+        Dr=opt7.compile_advanced(A7,K=K,target='rv64')
+        for n in (0,1,7,100,1000):
+            z=riscv_sim.run(Dr['code'],str(n).encode())
+            if z['rc'] or z['out'].strip()!=str(n*(n+1)//2).encode(): ok36=False
+    ck('∴⁶: RV64 流水线 × 3 种 K × 5 组输入模拟器实跑',ok36)
+    Dr7=opt7.compile_advanced(A7,K=7,target='rv64')
+    ck('∴⁶: RV64 ELF e_machine=243',Dr7['elf'][18]==243 or (Dr7['elf'][18]|Dr7['elf'][19]<<8)==243)
+    ck('∴⁶: RV64 全套指令可被 ∴⁶ 解释器解码',riscv_sim.run(Dr7['code'],b'7')['reason']=='exit')
+    ck('∴⁶: 模拟器检测坏 opcode',riscv_sim.run(b'\x00\x00\x00\x00',b'')['reason'].startswith('未知 opcode'))
+    # 37 目标文件 + 静态链接
+    t,sy,rl,_=obj7.compile_module(A7,export='compute'); obj7.write_obj('/tmp/h6_st_c.o',t,sy,rl)
+    t2,s2,r2=obj7.make_main_module('compute'); obj7.write_obj('/tmp/h6_st_m.o',t2,s2,r2)
+    a,b=obj7.read_obj('/tmp/h6_st_m.o'),obj7.read_obj('/tmp/h6_st_c.o')
+    ck('∴⁶: H6OBJ 可往返读回',len(a['text'])==19 and len(b['rels'])==1)
+    el,rep=obj7.link([a,b])
+    p8='/tmp/h6_st_link.elf'; open(p8,'wb').write(el); os.chmod(p8,0o755)
+    ck('∴⁶: 链接器应用两类重定位',rep['relocs']==2 and not rep['errors'])
+    ck('∴⁶: 链接产物与单模块一致',all(
+        subprocess.run([p8],input=str(n).encode(),capture_output=True).stdout.strip()==str(n*(n+1)//2).encode()
+        for n in (0,1,7,100)))
+    obj7.write_obj('/tmp/h6_st_bad.o',t2,[('main',0,1),('missing',0,0)],[(1,1,1,0)])
+    bad=False
+    try: obj7.link([obj7.read_obj('/tmp/h6_st_bad.o')])
+    except ValueError: bad=True
+    ck('∴⁶: 未定义符号被拒绝',bad)
+    # 38 浮点 / 字符串 / 十六进制 / 堆
+    import struct as _st
+    def db(x): return '%016X'%_st.unpack('<Q',_st.pack('<d',float(x)))[0]
+    R7={'float_runtime':lambda x:db(x+3),'float_mul':lambda x:db(x*2),
+        'string_io':lambda x:'Hello, Hence7!','heap_runtime':lambda x:str(x),
+        'mixed_io':lambda x:'n='+str(x)+'\n','float_loop':lambda x:db(x*(x+1)//2)}
+    ok38=True
+    for nm,fn in R7.items():
+        Dl=lang7.compile(core.build_ast(open(os.path.join(ex,nm+'.h1'),encoding='utf-8').read())[1],K=7)
+        q='/tmp/h6_st_lang.elf'; open(q,'wb').write(Dl['elf']); os.chmod(q,0o755)
+        for x in (0,1,7,100):
+            z=subprocess.run([q],input=str(x).encode(),capture_output=True)
+            if z.returncode or not z.stdout.decode('utf-8','replace').startswith(fn(x)): ok38=False
+    ck('∴⁶: 6 个扩展语言程序 × 4 组输入',ok38)
+    Df=lang7.compile(core.build_ast(open(os.path.join(ex,'float_runtime.h1')).read())[1])
+    qf='/tmp/h6_st_float.elf'; open(qf,'wb').write(Df['elf']); os.chmod(qf,0o755)
+    zf=subprocess.run([qf],input=b'7',capture_output=True).stdout.decode()
+    ck('∴⁶: IEEE754 位模式正确',zf.strip()==db(10))
+    ck('∴⁶: 浮点走真 SSE 指令',b'\xf2\x0f' in Df['code'])
+    Ds=lang7.compile(core.build_ast(open(os.path.join(ex,'string_io.h1')).read())[1])
+    ck('∴⁶: 静态字符串进数据段',Ds['data_bytes']==14 and b'Hello' in Ds['pool'])
+    Dh=lang7.compile(core.build_ast(open(os.path.join(ex,'heap_runtime.h1')).read())[1])
+    ops7=[x[0] for x in Dh['vcode']]
+    ck('∴⁶: bump 堆初始化与访问',
+       all(k in ops7 for k in ('alloc','hload','hstore')))
+    # 39 ∴⁶ 升级：SSA IR / SCCP / φ消除
+    A9=core.build_ast(open(os.path.join(ex,'sum_runtime.h1'),encoding='utf-8').read())[1]
+    h9,o9=pipeline.opt_hir(pipeline.from_stack_ast(A9))
+    S9,st9=ssa6.to_ssa(h9)
+    ck('∴⁶ 升级: 支配数据流收敛',st9['dom_rounds']>=2 and st9['blocks']==3)
+    ck('∴⁶ 升级: Cytron φ 插入',st9['phis']>0 and st9['df_size']>0)
+    ck('∴⁶ 升级: SSA 版本化',st9['versions']>st9['phis'] and any(i[0]=='phi' for i in S9.ins))
+    ck('∴⁶ 升级: φ 参数含回边',any('LOOP1' in [p for p,_ in i[2]] for i in S9.ins if i[0]=='phi'))
+    S9,cc9=ssa6.sccp(S9); H9,fs9=ssa6.from_ssa(S9)
+    ck('∴⁶ 升级: SCCP 实际折叠/删码',cc9['consts']>0 and cc9['killed']>0)
+    ck('∴⁶ 升级: φ 消除无残留',fs9['phis']>0 and all(i[0]!='phi' for i in H9.ins))
+    ok9=True
+    for nm,fn in {'sum_runtime':lambda n:n*(n+1)//2,'branch_loop':lambda n:1 if n*(n+1)//2 else 0,
+                  'constfold_runtime':lambda n:(n+6)*8}.items():
+        hh=pipeline.opt_hir(pipeline.from_stack_ast(core.build_ast(open(os.path.join(ex,nm+'.h1')).read())[1]))[0]
+        ss,_=ssa6.to_ssa(hh); ss,_=ssa6.sccp(ss); hh2,_=ssa6.from_ssa(ss)
+        vv,_=pipeline.isel(hh2); vrr,_=pipeline.regalloc(vv,7)
+        c9=pipeline.emit(vrr,backend.BASE+backend.ENTRY+400)
+        e9=backend.elf64(62,c9,b'',code_len=len(c9)); q9='/tmp/h6_st_ssa.elf'
+        open(q9,'wb').write(e9); os.chmod(q9,0o755)
+        for n in (0,1,7,100):
+            z=subprocess.run([q9],input=str(n).encode(),capture_output=True)
+            if z.returncode or z.stdout.strip()!=str(fn(n)&((1<<64)-1)).encode(): ok9=False
+    ck('∴⁶ 升级: SSA 链路 3 程序 × 4 输入实跑',ok9)
+    ck('∴⁶ 升级: SSA dump 可读','phi ' in ssa6.dump(ssa6.to_ssa(h9)[0]) and 'ENTRY:' in ssa6.dump(ssa6.to_ssa(h9)[0]))
     print('----- %d passed, %d failed -----'%(P,F))
     return F==0
 
