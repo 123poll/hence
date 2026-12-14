@@ -44,9 +44,18 @@ def rules():
     d['&']=bit('and'); d['|']=bit('or'); d['^']=bit('xor')
     d['~']=lambda e:(e.pop(R.RAX),e.raw(0x48,0xF7,0xD0),e.push(R.RAX))  # not
     def inp_byte(e):
-        # ',' : read(0,[r15+0x100],65536) → push n
-        e.mov_imm(R.RAX,0); e.mov_imm(R.RDI,0); e.lea(R.RSI,0x100)
-        e.mov_imm(R.RDX,65536); e.syscall(); e.push(R.RAX)
+        # ',' : 循环 read 到 EOF/满，push 累计长度（修长输入短读）
+        e.mov_imm(R.R8,0)
+        e.label('RB')
+        e.mov_imm(R.RAX,0); e.mov_imm(R.RDI,0)
+        e.lea(R.RSI,0x100); e.alu_rr('add',R.RSI,R.R8)
+        e.mov_imm(R.RDX,65536); e.alu_rr('sub',R.RDX,R.R8)
+        e.syscall()
+        e.test_rr(R.RAX,R.RAX); e.jmp('RD',cc=0xE)   # jle
+        e.alu_rr('add',R.R8,R.RAX)
+        e.alu_imm('cmp',R.R8,65536); e.jmp('RD',cc=0x3)
+        e.jmp('RB')
+        e.label('RD'); e.push(R.R8)
     d[',']=inp_byte
     def out_byte(e):
         # '.' : pop val → mov byte [r15+0x900],al → write(1,...,1)
@@ -168,9 +177,17 @@ def build():
     e.mov_imm(R.R15,SCRATCH)
     e.raw(0x4C,0x8D,0x25); e.ripdisp(RTAB)   # lea r12,[rip+RTAB]（x64.lea_rip 丢 REX.R）
     # read
-    e.mov_imm(R.RAX,0); e.mov_imm(R.RDI,0); e.lea(R.RSI,SRC)
-    e.mov_imm(R.RDX,65536); e.syscall()
-    e.store(R.RAX,N)
+    e.mov_imm(R.R8,0)
+    e.label('RB')
+    e.mov_imm(R.RAX,0); e.mov_imm(R.RDI,0)
+    e.lea(R.RSI,SRC); e.alu_rr('add',R.RSI,R.R8)
+    e.mov_imm(R.RDX,65536); e.alu_rr('sub',R.RDX,R.R8)
+    e.syscall()
+    e.test_rr(R.RAX,R.RAX); e.jmp('RD',cc=0xE)
+    e.alu_rr('add',R.R8,R.RAX)
+    e.alu_imm('cmp',R.R8,65536); e.jmp('RD',cc=0x3)
+    e.jmp('RB')
+    e.label('RD'); e.store(R.R8,N)
     ms(I,0); ms(DEPTH,0); ms(OLEN,120)
     cp_from_pool(HDRT,120)
     # 追加 prologue
